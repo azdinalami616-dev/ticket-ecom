@@ -1,4 +1,4 @@
-name: Build Ticket Ecom
+name: Build APK
 on:
   push:
   workflow_dispatch:
@@ -6,151 +6,206 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Create app
+      - run: flutter create --org com.azdine --project-name ticket_ecom app
+      - name: Add packages
+        working-directory: app
+        run: flutter pub add printing pdf file_picker shared_preferences qr_flutter barcode_widget
+      - name: Write app
+        working-directory: app
         run: |
-          flutter create --org com.ticketecom --project-name ticket_ecom --platforms=android .
-          python3 - <<'PY'
-          import pathlib
-          p=pathlib.Path('android/app/src/main/AndroidManifest.xml')
-          s=p.read_text()
-          perms='''<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
-          <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
-          <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-          <uses-permission android:name="android.permission.BLUETOOTH_SCAN"/>
-          '''
-          if 'BLUETOOTH_CONNECT' not in s:
-              s=s.replace('<application', perms+'<application',1)
-          s=s.replace('android:label="ticket_ecom"','android:label="Ticket Ecom"')
-          p.write_text(s)
-          PY
+          sed -i 's/android:label="[^"]*"/android:label="Ticket Ecom"/' android/app/src/main/AndroidManifest.xml
           cat > lib/main.dart <<'DART'
-          import 'dart:ui' as ui;
+          import 'dart:convert';
           import 'package:flutter/material.dart';
-          import 'package:flutter/rendering.dart';
-          import 'package:flutter/services.dart';
+          import 'package:file_picker/file_picker.dart';
+          import 'package:printing/printing.dart';
+          import 'package:pdf/pdf.dart';
+          import 'package:pdf/widgets.dart' as pw;
+          import 'package:shared_preferences/shared_preferences.dart';
+          import 'package:qr_flutter/qr_flutter.dart';
+          import 'package:barcode_widget/barcode_widget.dart';
           void main()=>runApp(const MyApp());
           class MyApp extends StatelessWidget{
             const MyApp({super.key});
-            Widget build(BuildContext c)=>MaterialApp(debugShowCheckedModeBanner:false,home:const Home());
+            Widget build(BuildContext c)=>MaterialApp(debugShowCheckedModeBanner:false,title:'Ticket Ecom',theme:ThemeData(colorSchemeSeed:Colors.blue,useMaterial3:true),home:const Home());
           }
-          class Home extends StatefulWidget{
+          Future<void> addHistory(String s)async{
+            final p=await SharedPreferences.getInstance();
+            final l=p.getStringList('history')??[];
+            l.insert(0,'$s - ${DateTime.now().toString().substring(0,16)}');
+            await p.setStringList('history',l);
+          }
+          class Home extends StatelessWidget{
             const Home({super.key});
-            State<Home> createState()=>_HomeState();
+            Widget build(BuildContext c){
+              final items=[
+                ('Nouvelle étiquette',Icons.add_box_outlined,Colors.blue,const Setup()),
+                ('Impression PDF',Icons.picture_as_pdf_outlined,Colors.red,const PdfPage()),
+                ('Mes tags',Icons.sell_outlined,Colors.orange,const Tags()),
+                ('Impression d\'images',Icons.image_outlined,Colors.green,const ImagePage()),
+                ('Histoire',Icons.history,Colors.purple,const HistoryPage()),
+                ('installation',Icons.settings_outlined,Colors.teal,const Install()),
+                ('Guide d\'utilisation',Icons.menu_book_outlined,Colors.brown,const Guide()),
+              ];
+              return Scaffold(
+                appBar:AppBar(title:const Text('Ticket Ecom'),leading:const Icon(Icons.print),actions:[IconButton(icon:const Icon(Icons.bluetooth),onPressed:()=>Navigator.push(c,MaterialPageRoute(builder:(_)=>const Install())))]),
+                body:GridView.count(crossAxisCount:2,padding:const EdgeInsets.all(16),mainAxisSpacing:16,crossAxisSpacing:16,children:[
+                  for(final i in items) InkWell(onTap:()=>Navigator.push(c,MaterialPageRoute(builder:(_)=>i.$4)),child:Card(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(i.$2,size:56,color:i.$3),const SizedBox(height:12),Text(i.$1,textAlign:TextAlign.center,style:const TextStyle(fontSize:17,fontWeight:FontWeight.w600))]))),
+                ]),
+              );
+            }
           }
-          class _HomeState extends State<Home>{
-            static const ch=MethodChannel('ticket/print');
-            final key=GlobalKey();
-            final shop=TextEditingController(text:'Ticket Ecom');
-            final name=TextEditingController(text:'اسم الزبون');
-            final phone=TextEditingController(text:'0600000000');
-            final city=TextEditingController(text:'المدينة');
-            final price=TextEditingController(text:'0 درهم');
-            List devices=[]; String? address; String status='';
-            Future load() async{
-              try{devices=await ch.invokeMethod('devices'); if(devices.isNotEmpty) address=devices.first['address'];}catch(e){status='$e';}
-              setState((){});
+          class Setup extends StatefulWidget{const Setup({super.key});State<Setup> createState()=>_SetupState();}
+          class _SetupState extends State<Setup>{
+            final name=TextEditingController(text:'Étiquette');
+            String size='40x30';
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Nouvelle étiquette')),body:Padding(padding:const EdgeInsets.all(20),child:Column(children:[
+              TextField(controller:name,decoration:const InputDecoration(labelText:'Nom',border:OutlineInputBorder())),
+              const SizedBox(height:20),
+              DropdownButtonFormField<String>(value:size,decoration:const InputDecoration(labelText:'Taille (mm)',border:OutlineInputBorder()),items:['40x30','50x30','60x40','80x50','100x100','100x150'].map((e)=>DropdownMenuItem(value:e,child:Text(e))).toList(),onChanged:(v)=>setState(()=>size=v!)),
+              const Spacer(),
+              SizedBox(width:double.infinity,height:56,child:FilledButton(onPressed:(){
+                final p=size.split('x');
+                Navigator.push(c,MaterialPageRoute(builder:(_)=>Editor(name:name.text,w:double.parse(p[0]),h:double.parse(p[1]),els:[
+                  {'t':'text','v':'Produit','x':0.08,'y':0.08,'s':22.0,'b':true},
+                  {'t':'text','v':'10 DH','x':0.08,'y':0.38,'s':20.0,'b':false},
+                  {'t':'barcode','v':'123456789','x':0.08,'y':0.62,'s':50.0,'b':false},
+                ])));
+              },child:const Text('NOUVELLE ÉTIQUETTE'))),
+            ])));
+          }
+          class Editor extends StatefulWidget{
+            final String name;final double w,h;final List<Map<String,dynamic>> els;
+            const Editor({super.key,required this.name,required this.w,required this.h,required this.els});
+            State<Editor> createState()=>_EditorState();
+          }
+          class _EditorState extends State<Editor>{
+            late List<Map<String,dynamic>> els;
+            int sel=0;
+            void initState(){super.initState();els=widget.els.map((e)=>Map<String,dynamic>.from(e)).toList();}
+            Widget element(Map<String,dynamic> e){
+              if(e['t']=='qr')return QrImageView(data:e['v'],size:e['s']*1.6);
+              if(e['t']=='barcode')return BarcodeWidget(barcode:Barcode.code128(),data:e['v'],width:e['s']*2.6,height:e['s'],drawText:true);
+              return Text(e['v'],style:TextStyle(fontSize:e['s'],fontWeight:e['b']==true?FontWeight.bold:FontWeight.normal,color:Colors.black));
             }
-            Future printLabel() async{
-              if(address==null){await load(); if(address==null){setState(()=>status='اختر الطابعة أولا'); return;}}
-              setState(()=>status='جاري الطباعة...');
-              try{
-                final boundary=key.currentContext!.findRenderObject() as RenderRepaintBoundary;
-                final image=await boundary.toImage(pixelRatio:800/boundary.size.width);
-                final data=await image.toByteData(format:ui.ImageByteFormat.png);
-                await ch.invokeMethod('print',{'address':address,'bytes':data!.buffer.asUint8List(),'copies':1});
-                setState(()=>status='تمت الطباعة');
-              }catch(e){setState(()=>status='خطأ: $e');}
+            Future<void> edit(int i)async{
+              final ctl=TextEditingController(text:els[i]['v']);
+              await showDialog(context:context,builder:(c)=>AlertDialog(title:const Text('Modifier'),content:TextField(controller:ctl),actions:[
+                TextButton(onPressed:(){setState(()=>els.removeAt(i));Navigator.pop(c);},child:const Text('Supprimer')),
+                FilledButton(onPressed:(){setState(()=>els[i]['v']=ctl.text);Navigator.pop(c);},child:const Text('OK')),
+              ]));
             }
-            Widget field(String label,TextEditingController c)=>Padding(padding:const EdgeInsets.only(bottom:10),child:TextField(controller:c,onChanged:(_)=>setState((){}),decoration:InputDecoration(labelText:label,border:const OutlineInputBorder())));
-            Widget build(BuildContext c)=>Directionality(textDirection:TextDirection.rtl,child:Scaffold(
-              appBar:AppBar(title:const Text('Ticket Ecom')),
-              body:ListView(padding:const EdgeInsets.all(16),children:[
-                RepaintBoundary(key:key,child:Container(width:360,height:360,color:Colors.white,padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-                  Text(shop.text,textAlign:TextAlign.center,style:const TextStyle(fontSize:34,fontWeight:FontWeight.bold)),
-                  const Divider(thickness:3),
-                  Text(name.text,style:const TextStyle(fontSize:30,fontWeight:FontWeight.bold)),
-                  Text(phone.text,style:const TextStyle(fontSize:28)),
-                  Text(city.text,style:const TextStyle(fontSize:28)),
-                  const Spacer(),
-                  Text(price.text,textAlign:TextAlign.center,style:const TextStyle(fontSize:36,fontWeight:FontWeight.bold)),
-                ]))),
-                const SizedBox(height:16),
-                field('اسم المحل',shop),field('اسم الزبون',name),field('الهاتف',phone),field('المدينة',city),field('الثمن',price),
-                ElevatedButton(onPressed:load,child:const Text('البحث عن الطابعة')),
-                if(devices.isNotEmpty) DropdownButton<String>(value:address,isExpanded:true,items:devices.map((d)=>DropdownMenuItem<String>(value:d['address'] as String,child:Text('${d['name']}'))).toList(),onChanged:(v)=>setState(()=>address=v)),
-                ElevatedButton(onPressed:printLabel,child:const Text('اطبع 100x100')),
-                Text(status),
+            void add(String t,String v,double s)=>setState((){els.add({'t':t,'v':v,'x':0.1,'y':0.1,'s':s,'b':false});sel=els.length-1;});
+            Future<void> save()async{
+              final p=await SharedPreferences.getInstance();
+              final l=p.getStringList('tags')??[];
+              l.insert(0,jsonEncode({'name':widget.name,'w':widget.w,'h':widget.h,'els':els}));
+              await p.setStringList('tags',l);
+              if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Enregistré dans Mes tags')));
+            }
+            Future<void> printLabel()async{
+              final doc=pw.Document();
+              final format=PdfPageFormat(widget.w*PdfPageFormat.mm,widget.h*PdfPageFormat.mm,marginAll:0);
+              doc.addPage(pw.Page(pageFormat:format,build:(c)=>pw.Stack(children:[
+                for(final e in els)pw.Positioned(left:e['x']*format.width,top:e['y']*format.height,child:
+                  e['t']=='qr'?pw.BarcodeWidget(barcode:pw.Barcode.qrCode(),data:e['v'],width:e['s']*1.6,height:e['s']*1.6):
+                  e['t']=='barcode'?pw.BarcodeWidget(barcode:pw.Barcode.code128(),data:e['v'],width:e['s']*2.6,height:e['s'],drawText:true):
+                  pw.Text(e['v'],style:pw.TextStyle(fontSize:e['s']*0.75,fontWeight:e['b']==true?pw.FontWeight.bold:pw.FontWeight.normal))),
+              ])));
+              await addHistory('Étiquette ${widget.name}');
+              await Printing.layoutPdf(onLayout:(_)async=>doc.save());
+            }
+            Widget build(BuildContext c)=>Scaffold(
+              appBar:AppBar(title:Text(widget.name),actions:[IconButton(icon:const Icon(Icons.save),onPressed:save),IconButton(icon:const Icon(Icons.print),onPressed:printLabel)]),
+              body:Column(children:[
+                Padding(padding:const EdgeInsets.all(16),child:AspectRatio(aspectRatio:widget.w/widget.h,child:LayoutBuilder(builder:(c,box)=>Container(color:Colors.white,child:Stack(children:[
+                  for(int i=0;i<els.length;i++)Positioned(left:els[i]['x']*box.maxWidth,top:els[i]['y']*box.maxHeight,child:GestureDetector(
+                    onTap:()=>setState(()=>sel=i),onDoubleTap:()=>edit(i),
+                    onPanUpdate:(d)=>setState((){sel=i;els[i]['x']=((els[i]['x']*box.maxWidth+d.delta.dx)/box.maxWidth).clamp(0.0,0.9);els[i]['y']=((els[i]['y']*box.maxHeight+d.delta.dy)/box.maxHeight).clamp(0.0,0.9);}),
+                    child:Container(decoration:BoxDecoration(border:Border.all(color:sel==i?Colors.blue:Colors.transparent)),child:element(els[i])))),
+                ]))))),
+                if(els.isNotEmpty&&sel<els.length)Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:Row(children:[
+                  const Text('Taille'),Expanded(child:Slider(value:(els[sel]['s'] as num).toDouble(),min:10,max:80,onChanged:(v)=>setState(()=>els[sel]['s']=v))),
+                  IconButton(icon:const Icon(Icons.format_bold),onPressed:()=>setState(()=>els[sel]['b']=!(els[sel]['b']==true))),
+                  IconButton(icon:const Icon(Icons.edit),onPressed:()=>edit(sel)),
+                ])),
+                const Spacer(),
+                Wrap(spacing:8,children:[
+                  FilledButton.icon(onPressed:()=>add('text','Texte',20),icon:const Icon(Icons.text_fields),label:const Text('Texte')),
+                  FilledButton.icon(onPressed:()=>add('barcode','123456789',50),icon:const Icon(Icons.barcode_reader),label:const Text('Barcode')),
+                  FilledButton.icon(onPressed:()=>add('qr','https://example.com',50),icon:const Icon(Icons.qr_code),label:const Text('QR')),
+                ]),
+                const SizedBox(height:24),
               ]),
-            ));
+            );
+          }
+          class Tags extends StatefulWidget{const Tags({super.key});State<Tags> createState()=>_TagsState();}
+          class _TagsState extends State<Tags>{
+            List<String> tags=[];
+            void initState(){super.initState();load();}
+            Future<void> load()async{final p=await SharedPreferences.getInstance();setState(()=>tags=p.getStringList('tags')??[]);}
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Mes tags')),body:tags.isEmpty?const Center(child:Text('Aucun tag enregistré')):ListView.builder(itemCount:tags.length,itemBuilder:(c,i){
+              final t=jsonDecode(tags[i]);
+              return ListTile(leading:const Icon(Icons.sell),title:Text(t['name']),subtitle:Text('${t['w']}x${t['h']} mm'),onTap:()=>Navigator.push(c,MaterialPageRoute(builder:(_)=>Editor(name:t['name'],w:(t['w'] as num).toDouble(),h:(t['h'] as num).toDouble(),els:(t['els'] as List).map((e)=>Map<String,dynamic>.from(e)).toList()))));
+            }));
+          }
+          class PdfPage extends StatelessWidget{
+            const PdfPage({super.key});
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Impression PDF')),body:Center(child:FilledButton.icon(icon:const Icon(Icons.folder_open),label:const Text('Choisir un PDF'),onPressed:()async{
+              final r=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf'],withData:true);
+              if(r==null||r.files.single.bytes==null)return;
+              await addHistory('PDF ${r.files.single.name}');
+              await Printing.layoutPdf(onLayout:(_)async=>r.files.single.bytes!);
+            })));
+          }
+          class ImagePage extends StatelessWidget{
+            const ImagePage({super.key});
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Impression d\'images')),body:Center(child:FilledButton.icon(icon:const Icon(Icons.image),label:const Text('Choisir une image'),onPressed:()async{
+              final r=await FilePicker.platform.pickFiles(type:FileType.image,withData:true);
+              if(r==null||r.files.single.bytes==null)return;
+              final doc=pw.Document();
+              doc.addPage(pw.Page(pageFormat:PdfPageFormat(40*PdfPageFormat.mm,30*PdfPageFormat.mm,marginAll:0),build:(c)=>pw.Image(pw.MemoryImage(r.files.single.bytes!),fit:pw.BoxFit.contain)));
+              await addHistory('Image ${r.files.single.name}');
+              await Printing.layoutPdf(onLayout:(_)async=>doc.save());
+            })));
+          }
+          class HistoryPage extends StatefulWidget{const HistoryPage({super.key});State<HistoryPage> createState()=>_HistoryState();}
+          class _HistoryState extends State<HistoryPage>{
+            List<String> l=[];
+            void initState(){super.initState();SharedPreferences.getInstance().then((p)=>setState(()=>l=p.getStringList('history')??[]));}
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Histoire')),body:l.isEmpty?const Center(child:Text('Aucune impression')):ListView(children:[for(final e in l)ListTile(leading:const Icon(Icons.print),title:Text(e))]));
+          }
+          class Install extends StatefulWidget{const Install({super.key});State<Install> createState()=>_InstallState();}
+          class _InstallState extends State<Install>{
+            double density=8,speed=4,gap=2;
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('installation')),body:ListView(padding:const EdgeInsets.all(20),children:[
+              const ListTile(leading:Icon(Icons.bluetooth),title:Text('Imprimante Bluetooth'),subtitle:Text('Associez d\'abord l\'imprimante dans les réglages Bluetooth du téléphone')),
+              Text('Densité: ${density.round()}'),Slider(value:density,min:1,max:15,divisions:14,onChanged:(v)=>setState(()=>density=v)),
+              Text('Vitesse: ${speed.round()}'),Slider(value:speed,min:1,max:8,divisions:7,onChanged:(v)=>setState(()=>speed=v)),
+              Text('Écart (mm): ${gap.round()}'),Slider(value:gap,min:0,max:5,divisions:5,onChanged:(v)=>setState(()=>gap=v)),
+            ]));
+          }
+          class Guide extends StatelessWidget{
+            const Guide({super.key});
+            Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Guide d\'utilisation')),body:ListView(padding:const EdgeInsets.all(20),children:const[
+              Text('1. Nouvelle étiquette: choisissez la taille, déplacez les éléments avec le doigt, double-cliquez pour modifier.',style:TextStyle(fontSize:17)),
+              SizedBox(height:16),Text('2. Impression PDF: choisissez le fichier STICKERS-BL puis imprimez.',style:TextStyle(fontSize:17)),
+              SizedBox(height:16),Text('3. Mes tags: retrouvez vos étiquettes enregistrées.',style:TextStyle(fontSize:17)),
+              SizedBox(height:16),Text('4. installation: réglez la densité, la vitesse et l\'écart.',style:TextStyle(fontSize:17)),
+            ]));
           }
           DART
-          cat > android/app/src/main/kotlin/com/ticketecom/ticket_ecom/MainActivity.kt <<'KOT'
-          package com.ticketecom.ticket_ecom
-          import android.Manifest
-          import android.bluetooth.BluetoothAdapter
-          import android.bluetooth.BluetoothManager
-          import android.content.pm.PackageManager
-          import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import android.graphics.Color
-          import android.os.Build
-          import io.flutter.embedding.android.FlutterActivity
-          import io.flutter.embedding.engine.FlutterEngine
-          import io.flutter.plugin.common.MethodChannel
-          import java.io.ByteArrayOutputStream
-          import java.util.UUID
-          class MainActivity: FlutterActivity(){
-            override fun configureFlutterEngine(engine: FlutterEngine){
-              super.configureFlutterEngine(engine)
-              if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){
-                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_SCAN),1)
-              }
-              MethodChannel(engine.dartExecutor.binaryMessenger,"ticket/print").setMethodCallHandler{call,result->
-                val adapter=(getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
-                when(call.method){
-                  "devices"->{
-                    try{result.success(adapter.bondedDevices.map{mapOf("name" to (it.name?:"Printer"),"address" to it.address)})}
-                    catch(e:Exception){result.error("BT",e.message,null)}
-                  }
-                  "print"->{
-                    Thread{
-                      try{
-                        val address=call.argument<String>("address")!!
-                        val bytes=call.argument<ByteArray>("bytes")!!
-                        val copies=call.argument<Int>("copies")?:1
-                        val bmp0=BitmapFactory.decodeByteArray(bytes,0,bytes.size)
-                        val bmp=Bitmap.createScaledBitmap(bmp0,800,800,true)
-                        val row=100
-                        val data=ByteArray(row*800){0xFF.toByte()}
-                        for(y in 0 until 800) for(x in 0 until 800){
-                          val p=bmp.getPixel(x,y)
-                          val dark=(Color.red(p)+Color.green(p)+Color.blue(p))/3<160
-                          if(dark){val i=y*row+x/8; data[i]=(data[i].toInt() and (1 shl (7-x%8)).inv()).toByte()}
-                        }
-                        val socket=adapter.getRemoteDevice(address).createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
-                        adapter.cancelDiscovery(); socket.connect()
-                        val out=socket.outputStream
-                        out.write("SIZE 100 mm,100 mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,0,100,800,0,".toByteArray(Charsets.US_ASCII))
-                        out.write(data)
-                        out.write("\r\nPRINT 1,$copies\r\n".toByteArray(Charsets.US_ASCII))
-                        out.flush(); Thread.sleep(800); socket.close()
-                        runOnUiThread{result.success(true)}
-                      }catch(e:Exception){runOnUiThread{result.error("PRINT",e.message,null)}}
-                    }.start()
-                  }
-                  else->result.notImplemented()
-                }
-              }
-            }
-          }
-          KOT
       - name: Build APK
-        run: flutter build apk --debug
+        working-directory: app
+        run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: ticket-ecom-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: Ticket-Ecom-APK
+          path: app/build/app/outputs/flutter-apk/app-release.apk
