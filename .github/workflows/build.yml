@@ -159,7 +159,7 @@ jobs:
           class PdfPage extends StatelessWidget{
             const PdfPage({super.key});
             Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Impression PDF')),body:Center(child:FilledButton.icon(icon:const Icon(Icons.folder_open),label:const Text('Choisir un PDF'),onPressed:()async{
-              final r=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf'],withData:true);
+              final r=await FilePicker.pickFiles(type:FileType.custom,allowedExtensions:['pdf'],withData:true);
               if(r==null||r.files.single.bytes==null)return;
               await addHistory('PDF ${r.files.single.name}');
               await Printing.layoutPdf(onLayout:(_)async=>r.files.single.bytes!);
@@ -168,7 +168,7 @@ jobs:
           class ImagePage extends StatelessWidget{
             const ImagePage({super.key});
             Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Impression d\'images')),body:Center(child:FilledButton.icon(icon:const Icon(Icons.image),label:const Text('Choisir une image'),onPressed:()async{
-              final r=await FilePicker.platform.pickFiles(type:FileType.image,withData:true);
+              final r=await FilePicker.pickFiles(type:FileType.image,withData:true);
               if(r==null||r.files.single.bytes==null)return;
               final doc=pw.Document();
               doc.addPage(pw.Page(pageFormat:PdfPageFormat(40*PdfPageFormat.mm,30*PdfPageFormat.mm,marginAll:0),build:(c)=>pw.Image(pw.MemoryImage(r.files.single.bytes!),fit:pw.BoxFit.contain)));
